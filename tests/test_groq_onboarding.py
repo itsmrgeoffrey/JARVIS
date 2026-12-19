@@ -150,8 +150,9 @@ def test_face_is_default_and_paints_while_talking(app, config_file):
     p = QPainter(img)
     av.paint(p, 150, 160, 110, QColor("#ffb627"), QColor("#ff2a2a"), QColor("#0b0605"))
     p.end()
-    # The reactor at the collarbone glows red below the chin.
-    glow = img.pixelColor(150, int(160 + 1.14 * 110))
+    # The hologram is the default, and the reactor at the collarbone glows red.
+    assert av.style == "hologram"
+    glow = img.pixelColor(150, int(160 + 1.32 * 110))
     assert glow.red() > glow.blue() + 60
 
 

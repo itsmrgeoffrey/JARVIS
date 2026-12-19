@@ -46,7 +46,7 @@ _SKULL_BULGE = 1.04
 
 _NECK_RINGS, _NECK_SEGS = 9, 14
 _NECK_Z = -1.6  # the neck tube's axis, in model units
-_WIRE_STRIDE = 3  # keep every n-th edge; the surface carries the form
+_WIRE_STRIDE = 1  # every edge: the hologram's lattice is the look
 
 # MediaPipe landmark rings. Verified against the geometry at build time — see
 # `_check_landmarks` — so a wrong index can never silently animate the cheek.
@@ -336,6 +336,45 @@ def _check_landmarks(verts: np.ndarray) -> None:
     assert abs(lips[0]) < 0.5, "lips are not centred"
 
 
+def _feminize(verts: np.ndarray, n_head: int) -> None:
+    """Soften the canonical (neutral) face into a feminine one, in place.
+
+    Normalised head units. Each change is a smooth falloff, so the topology
+    and every rig weight built afterwards stay valid: a narrower jaw and chin,
+    a smaller, finer nose, slightly fuller lips and a slimmer neck.
+    """
+    x, y, z = verts[:, 0], verts[:, 1], verts[:, 2]
+    head = (np.arange(len(verts)) < n_head).astype(np.float32)
+
+    jaw = np.clip((-0.12 - y) / 0.88, 0.0, 1.0) ** 1.2 * head
+    x *= 1.0 - 0.14 * jaw
+
+    chin = np.clip((-0.78 - y) / 0.22, 0.0, 1.0) * np.clip(z / 0.4, 0.0, 1.0) * head
+    z -= 0.035 * chin
+
+    nose = (
+        np.exp(-((x / 0.13) ** 2))
+        * np.exp(-(((y + 0.22) / 0.22) ** 2))
+        * np.clip((z - 0.35) / 0.3, 0.0, 1.0)
+        * head
+    )
+    x *= 1.0 - 0.20 * nose
+    z -= 0.06 * nose
+
+    lips = (
+        np.exp(-(((y + 0.545) / 0.08) ** 2))
+        * np.exp(-((x / 0.22) ** 2))
+        * np.clip(z / 0.4, 0.0, 1.0)
+        * head
+    )
+    z += 0.03 * lips
+
+    neck = 1.0 - head
+    zc = float(z[neck > 0].mean()) if neck.any() else 0.0
+    x *= 1.0 - 0.20 * neck
+    z[:] = z - (z - zc) * 0.15 * neck
+
+
 def build_head() -> dict:
     """Assemble the full head. Called once; `get_head_mesh()` caches the result."""
     verts, faces = _load_obj(_OBJ)
@@ -352,6 +391,7 @@ def build_head() -> dict:
     scale = 2.0 / (crown - chin)
     centre = np.array([0.0, (crown + chin) * 0.5, 0.0])
     verts = (verts - centre) * scale
+    _feminize(verts, n_head)
 
     # Outward reference, per part: the head is star-shaped about its own centre,
     # while the neck is a tube whose outward direction is radial in x/z only.

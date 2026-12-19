@@ -169,7 +169,9 @@ class SettingsComponentTests(unittest.TestCase):
 
             canvas.set_low_resource_visuals(False)
             self.assertTrue(canvas._tmr.isActive())
-            self.assertEqual(canvas._tmr.interval(), 16)
+            # 60 fps, or 30 fps while the 3D hologram face is shown.
+            self.assertEqual(canvas._tmr.interval(), canvas._frame_ms())
+            self.assertIn(canvas._frame_ms(), (16, 33))
         finally:
             canvas._tmr.stop()
             canvas.close()

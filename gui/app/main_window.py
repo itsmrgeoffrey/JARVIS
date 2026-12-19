@@ -455,7 +455,7 @@ class HudCanvas(QWidget):
         self._tmr = QTimer(self)
         self._tmr.setTimerType(Qt.TimerType.PreciseTimer)
         self._tmr.timeout.connect(self._step)
-        self._tmr.start(16)
+        self._tmr.start(self._frame_ms())
 
     def _has_live_visual_activity(self) -> bool:
         """Whether the HUD has something meaningful to animate continuously."""
@@ -467,11 +467,16 @@ class HudCanvas(QWidget):
             or self._visemes is not None
         )
 
+    def _frame_ms(self) -> int:
+        """60 fps normally; 30 fps for the 3D hologram face, which costs about
+        30 ms a frame in software, so it never starves the rest of the window."""
+        return 33 if getattr(self, "_avatar", None) is not None else 16
+
     def _start_animation(self) -> None:
         """Start the visual clock on demand; must be called on the GUI thread."""
         if not self._on_screen():
             return
-        interval = 33 if self._low_resource_visuals else 16
+        interval = 33 if self._low_resource_visuals else self._frame_ms()
         if self._tmr.interval() != interval:
             self._tmr.setInterval(interval)
         if not self._tmr.isActive():
@@ -504,7 +509,7 @@ class HudCanvas(QWidget):
                 if self._on_screen():
                     self.update()
         else:
-            interval = 16 if self._on_screen() else 250
+            interval = self._frame_ms() if self._on_screen() else 250
             self._tmr.setInterval(interval)
             if not self._tmr.isActive():
                 self._step_t = time.time()
@@ -651,7 +656,7 @@ class HudCanvas(QWidget):
                 self._tmr.setInterval(250)
             return
         if visible and not self._low_resource_visuals:
-            target_interval = 16
+            target_interval = self._frame_ms()
             if self._tmr.interval() != target_interval:
                 self._tmr.setInterval(target_interval)
 

@@ -207,6 +207,81 @@ class CodeRain:
         p.restore()
 
 
+# ── hair ──────────────────────────────────────────────────────────────────────
+#
+# Long hair as 3D strands in head-local units (crown y = +1, chin y = -1), so it
+# turns with the head. Each strand starts on the skull, drapes outside the
+# head's width and hangs to the shoulders; a fringe sweeps across the forehead
+# from a side part. Only the tips sway.
+
+_HAIR_PTS = 8
+
+
+def _smooth(t):
+    t = np.clip(t, 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def build_hair(seed: int = 11):
+    rnd = np.random.default_rng(seed)
+    strands, phases = [], []
+    s = np.linspace(0.0, 1.0, _HAIR_PTS)
+
+    def drape(phi, elev, end_y, out_r, bulge):
+        # Root on the cranium, then out past the head's width and down.
+        rx, ry, rz, cyy, czz = 0.74, 0.88, 0.80, 0.12, -0.08
+        root = np.array([
+            rx * math.cos(elev) * math.sin(phi),
+            cyy + ry * math.sin(elev),
+            czz + rz * math.cos(elev) * math.cos(phi),
+        ])
+        dirx, dirz = math.sin(phi), math.cos(phi)
+        y = root[1] + (end_y - root[1]) * s
+        h0 = math.hypot(root[0], root[2] - czz)
+        h = h0 + (out_r - h0) * _smooth(s * 2.2) + bulge * np.sin(np.pi * s) * 0.5
+        pts = np.stack([dirx * h, y, czz + dirz * h], axis=1)
+        pts[0] = root
+        return pts
+
+    # Back and side curtain.
+    for _ in range(80):
+        side = rnd.choice([-1.0, 1.0])
+        phi = side * rnd.uniform(math.radians(48), math.radians(178))
+        elev = rnd.uniform(math.radians(12), math.radians(80))
+        end_y = rnd.uniform(-1.75, -1.35)
+        strands.append(drape(phi, elev, end_y, rnd.uniform(0.80, 0.90), rnd.uniform(0.0, 0.06)))
+    # Locks framing the face, falling in front of the shoulders.
+    for _ in range(28):
+        side = rnd.choice([-1.0, 1.0])
+        phi = side * rnd.uniform(math.radians(58), math.radians(78))
+        elev = rnd.uniform(math.radians(30), math.radians(70))
+        strands.append(drape(phi, elev, rnd.uniform(-1.62, -1.25), rnd.uniform(0.76, 0.84), 0.02))
+    # Fringe: from a side part over the forehead to the opposite temple.
+    for i in range(20):
+        f = i / 19.0
+        p0 = np.array([0.16 + 0.05 * rnd.standard_normal(), 0.99, 0.10 + 0.40 * f])
+        p1 = np.array([-0.05, 0.92, 0.70])
+        p2 = np.array([-0.45, 0.70 - 0.10 * f, 0.62])
+        p3 = np.array([-0.80, 0.25 - 0.45 * f, 0.30])
+        b = s[:, None]
+        pts = (1 - b) ** 3 * p0 + 3 * (1 - b) ** 2 * b * p1 + 3 * (1 - b) * b ** 2 * p2 + b ** 3 * p3
+        strands.append(pts)
+    # Crown cover: from the part line down both sides over the skull.
+    for _ in range(28):
+        side = rnd.choice([-1.0, 1.0])
+        zr = rnd.uniform(-0.75, 0.35)
+        p0 = np.array([0.14, 1.0, zr])
+        p3 = np.array([side * 0.86, rnd.uniform(-0.2, 0.3), zr * 0.9 - 0.1])
+        p1 = p0 + np.array([side * 0.35, 0.05, 0.0])
+        p2 = p3 + np.array([0.0, 0.45, 0.0])
+        b = s[:, None]
+        pts = (1 - b) ** 3 * p0 + 3 * (1 - b) ** 2 * b * p1 + 3 * (1 - b) * b ** 2 * p2 + b ** 3 * p3
+        strands.append(pts)
+    for _ in strands:
+        phases.append(rnd.uniform(0.0, 2 * math.pi))
+    return np.array(strands, dtype=np.float32), np.array(phases, dtype=np.float32)
+
+
 # ── Iron Man HUD effects ──────────────────────────────────────────────────────
 #
 # Everything that moves *around* the face rather than *in* it: the boot-up
@@ -343,12 +418,12 @@ class IronHudFx:
         top, bottom = cy - 1.08 * r, cy + 1.32 * r
         return top + (bottom - top) * _ease_out(reveal)
 
-    def paint_front(self, p, cx, cy, r, primary, accent, bg) -> None:
+    def paint_front(self, p, cx, cy, r, primary, accent, bg, reactor_y: float | None = None) -> None:
         """Speaking ripples, the boot scan line and the power-on flash."""
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setBrush(Qt.BrushStyle.NoBrush)
-        rc = QPointF(cx, cy + 1.14 * r)  # the reactor
+        rc = QPointF(cx, cy + 1.14 * r if reactor_y is None else reactor_y)  # the reactor
         for born in self.ripples:
             age = (self.t - born) / _RIPPLE_LIFE
             radius = r * (0.08 + 0.95 * _ease_out(age))
@@ -391,6 +466,9 @@ class HoloAvatar:
     # True selects the smooth illustrated bust; False keeps the animated
     # geometry wireframe for the alternate technical look.
     shaded = True
+    # "hologram": the 3D head model, lit and wired. "portrait": the flat
+    # illustrated bust. The hologram is the default.
+    style = "hologram"
 
     def __init__(self) -> None:
         mesh = get_head_mesh()
@@ -404,6 +482,10 @@ class HoloAvatar:
         self._f = mesh["faces"]
         self._fgroup = mesh["face_group"]
         self._fa, self._fb, self._fc = (self._f[:, i] for i in range(3))
+        self._n_head = int(mesh["n_head"])
+        # The hologram's glass skin: the lit ramp pre-mixed toward the
+        # background, so it reads translucent while drawing as opaque fills.
+        self._surface_gain = 1.0
         self._e0 = mesh["edges"][:, 0]
         self._e1 = mesh["edges"][:, 1]
         self._lm = mesh["landmarks"]
@@ -426,8 +508,10 @@ class HoloAvatar:
         self._t = 0.0
         self.fx = IronHudFx()
         self.rain = CodeRain()
+        self._hair, self._hair_phase = build_hair()
+        self._rot = np.eye(3, dtype=np.float32)
         self._muted = False
-        self.lip_color = QColor("#e0263a")
+        self.lip_color = QColor("#ff3048")
         self._sway = 0.0  # integrated sway phase — see step()
         self._yaw = 0.0
         self._pitch = 0.0
@@ -764,16 +848,17 @@ class HoloAvatar:
             dtype=np.float32,
         )
 
+        self._rot = m
         return v @ m.T, self._n0 @ m.T
 
     # ── rendering ───────────────────────────────────────────────────────────
 
     def _lut(self, bg: QColor, primary: QColor):
         """Cached ramp of opaque surface brushes from `bg` to `primary`."""
-        key = (bg.rgb(), primary.rgb())
+        key = (bg.rgb(), primary.rgb(), self._surface_gain)
         if self._lut_key != key:
             self._lut_cache = [
-                QBrush(_blend(bg, primary, 255.0 * (i + 0.5) / _LUT_N))
+                QBrush(_blend(bg, primary, self._surface_gain * 255.0 * (i + 0.5) / _LUT_N))
                 for i in range(_LUT_N)
             ]
             self._lut_key = key
@@ -807,6 +892,10 @@ class HoloAvatar:
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(grad))
         p.drawEllipse(QRectF(cx - ar, cy - ar, ar * 2, ar * 2))
+
+        if self.style == "hologram":
+            self._paint_hologram(p, cx, cy, r, primary, accent, bg, amp)
+            return
 
         if self.shaded:
             self.fx.paint_back(p, cx, cy, r, primary, accent, bg, self._muted)
@@ -1155,6 +1244,131 @@ class HoloAvatar:
         p.drawPath(face)
         p.restore()
 
+    def _project(self, pts, cx, cy, r):
+        w = _CAM_D - pts[..., 2]
+        w = np.maximum(w, 0.35)
+        k = (_CAM_D / w) * r
+        return cx + pts[..., 0] * k, cy - pts[..., 1] * k
+
+    def _paint_hair(self, p, hx, hy, depth, mask, primary, bg, r, alpha) -> None:
+        """Strands as line segments, batched into a few brightness groups.
+
+        One drawLines call per group instead of one path per strand: the hair
+        was two thirds of the frame when each strand was its own path.
+        """
+        idx = np.flatnonzero(mask)
+        if idx.size == 0:
+            return
+        near = np.clip(0.55 + depth[idx] * 0.6, 0.25, 1.0)
+        group = np.minimum((near * 4).astype(np.int32), 3)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for g in range(4):
+            sel = idx[group == g]
+            if sel.size == 0:
+                continue
+            x0, y0 = hx[sel, :-1].ravel(), hy[sel, :-1].ravel()
+            x1, y1 = hx[sel, 1:].ravel(), hy[sel, 1:].ravel()
+            quad = np.stack([x0, y0, x1, y1], axis=1).tolist()
+            pen = QPen(_c(primary, alpha * (g + 0.5) / 4.0), 1.0)
+            pen.setCosmetic(True)
+            p.setPen(pen)
+            p.drawLines([QLineF(a, b, c, d) for a, b, c, d in quad])
+
+    def _paint_bust(self, p, cx, cy, r, primary, accent, bg, amp, neck_y) -> float:
+        """Shoulders under the neck and the reactor at the collarbone."""
+        def pt(u, v):
+            return QPointF(cx + u * r, neck_y + v * r)
+
+        bust = QPainterPath(pt(-0.36, -0.20))
+        bust.cubicTo(pt(-0.42, 0.05), pt(-0.85, 0.10), pt(-1.10, 0.42))
+        bust.lineTo(pt(1.10, 0.42))
+        bust.cubicTo(pt(0.85, 0.10), pt(0.42, 0.05), pt(0.36, -0.20))
+        bust.closeSubpath()
+        g = QLinearGradient(pt(0, -0.2), pt(0, 0.42))
+        g.setColorAt(0.0, _c(primary, 120))
+        g.setColorAt(0.6, _c(primary, 60))
+        g.setColorAt(1.0, _c(primary, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(g))
+        p.drawPath(bust)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(_c(primary, 150), max(1.0, r * 0.008)))
+        edge = QPainterPath(pt(-1.10, 0.42))
+        edge.cubicTo(pt(-0.85, 0.10), pt(-0.42, 0.05), pt(-0.36, -0.20))
+        p.drawPath(edge)
+        edge = QPainterPath(pt(1.10, 0.42))
+        edge.cubicTo(pt(0.85, 0.10), pt(0.42, 0.05), pt(0.36, -0.20))
+        p.drawPath(edge)
+
+        return neck_y + 0.12 * r
+
+    def _paint_reactor(self, p, cx, ry, r, primary, accent, amp) -> None:
+        rc = QPointF(cx, ry)
+        rr = r * 0.07
+        glow = QRadialGradient(rc, rr * 2.8)
+        glow.setColorAt(0.0, _c(accent, 150 + 90 * amp))
+        glow.setColorAt(0.45, _c(accent, 55 + 60 * amp))
+        glow.setColorAt(1.0, _c(accent, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(glow))
+        p.drawEllipse(rc, rr * 2.8, rr * 2.8)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(_c(primary, 215), max(1.0, r * 0.008)))
+        p.drawEllipse(rc, rr, rr)
+        p.setPen(QPen(_c(accent, 230), max(1.0, r * 0.006)))
+        p.drawEllipse(rc, rr * 0.55, rr * 0.55)
+
+    def _paint_hologram(self, p, cx, cy, r, primary, accent, bg, amp) -> None:
+        verts, norms = self._pose()
+        xs, ys = self._project(verts, cx, cy, r)
+
+        # Hair, posed with the head; only the lower part of each strand sways.
+        hair = self._hair.copy()
+        sway = np.sin(self._t * 0.9 + self._hair_phase)[:, None] * 0.03
+        tip = np.linspace(0.0, 1.0, _HAIR_PTS)[None, :] ** 2
+        hair[:, :, 0] += sway * tip
+        hair[:, :, 2] += sway * tip * 0.5
+        hair = hair @ self._rot.T
+        hx, hy = self._project(hair, cx, cy, r)
+        depth = hair[:, :, 2].mean(axis=1)
+        behind = depth < 0.05
+
+        self.fx.paint_back(p, cx, cy, r, primary, accent, bg, self._muted)
+        reveal_to = self.fx.boot_clip(cx, cy, r)
+        p.save()
+        if reveal_to is not None:
+            p.setClipRect(QRectF(cx - 2.5 * r, cy - 1.6 * r, 5.0 * r, max(0.0, reveal_to - (cy - 1.6 * r))))
+
+        neck_y = cy + 1.20 * r
+        self._paint_hair(p, hx, hy, depth, behind, primary, bg, r, 120)
+        reactor_y = self._paint_bust(p, cx, cy, r, primary, accent, bg, amp, neck_y)
+
+        # A see-through glass head: the lit surface at partial opacity, the
+        # full lattice over it, brightest at the silhouette.
+        self._surface_gain = 0.62
+        self._paint_surface(p, xs, ys, norms, verts, primary, bg, amp)
+        self._surface_gain = 1.0
+        self._paint_wire(p, xs, ys, norms, verts, primary, bg, amp)
+
+        n_head = self._n_head
+        head = QPainterPath()
+        head.addEllipse(QRectF(
+            float(xs[:n_head].min()), float(ys[:n_head].min()),
+            float(xs[:n_head].max() - xs[:n_head].min()), float(ys[:n_head].max() - ys[:n_head].min()),
+        ))
+        self.rain.paint(
+            p, head, float(xs[:n_head].min()), float(ys[:n_head].min()),
+            float(xs[:n_head].max() - xs[:n_head].min()), float(ys[:n_head].max() - ys[:n_head].min()),
+            primary, strength=0.0 if self._muted else 0.8,
+        )
+        p.setOpacity(1.0)
+
+        self._paint_features(p, xs, ys, norms, r, primary, accent, bg, amp)
+        self._paint_hair(p, hx, hy, depth, ~behind, primary, bg, r, 150)
+        self._paint_reactor(p, cx, reactor_y, r, primary, accent, amp)
+        p.restore()
+        self.fx.paint_front(p, cx, cy, r, primary, accent, bg, reactor_y=reactor_y)
+
     def _paint_surface(
         self, p: QPainter, xs, ys, norms, verts, primary: QColor, bg: QColor, amp: float
     ) -> None:
@@ -1187,7 +1401,11 @@ class HoloAvatar:
         # every front-facing facet returns the same value, which is a flat mask.
         fres = np.clip(1.0 - nz, 0.0, 2.0) ** 1.7
         lam = np.clip(fn[:, 0] * -0.55 + fn[:, 1] * 0.50 + nz * 0.52, 0.0, 1.0)
-        bright = 0.26 + 0.20 * fres + 0.66 * lam**1.05
+        if self._surface_gain < 1.0:
+            # Hologram: a softer, wraparound light so no side drops to black.
+            bright = 0.42 + 0.26 * fres + 0.42 * lam
+        else:
+            bright = 0.26 + 0.20 * fres + 0.66 * lam**1.05
         bright *= (self._fade[a][vis] + self._fade[b][vis] + self._fade[c][vis]) / 3.0
         bright *= 0.88 + 0.24 * amp
 
@@ -1209,12 +1427,13 @@ class HoloAvatar:
         # the antialiased wireframe drawn afterwards covers the outline.
         p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         p.setPen(Qt.PenStyle.NoPen)
+        last = -1
         for q, sh in zip(tris, shade):
-            p.setBrush(lut[sh])
+            if sh != last:
+                p.setBrush(lut[sh])
+                last = sh
             p.drawPolygon(
-                QPolygonF(
-                    [QPointF(q[0], q[1]), QPointF(q[2], q[3]), QPointF(q[4], q[5])]
-                )
+                QPolygonF([QPointF(q[0], q[1]), QPointF(q[2], q[3]), QPointF(q[4], q[5])])
             )
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
@@ -1329,6 +1548,30 @@ class HoloAvatar:
                 p.setBrush(QBrush(_c(accent, 245 * face * vis)))
                 p.drawEllipse(cpt, rad * 0.42, rad * 0.42 * vis)  # pupil
 
+        # ── lashes: a bold upper lid and a flick at the outer corner ───────
+        if vis > 0.3:
+            for key, outward in (("eye_l", 1.0), ("eye_r", -1.0)):
+                idx = lm[key]
+                ex, ey = xs[idx], ys[idx]
+                mid_y = float(ey.mean())
+                upper = [(float(a), float(b)) for a, b in zip(ex, ey) if b <= mid_y]
+                upper.sort()
+                if len(upper) >= 3:
+                    lid = QPainterPath(QPointF(*upper[0]))
+                    for q in upper[1:]:
+                        lid.lineTo(QPointF(*q))
+                    p.setBrush(Qt.BrushStyle.NoBrush)
+                    p.setPen(QPen(_c(primary, 245 * face), max(1.6, r * 0.012)))
+                    p.drawPath(lid)
+                    # The outer corner is the end of the lid furthest from the nose.
+                    ox, oy = upper[-1] if (upper[-1][0] - upper[0][0]) * outward > 0 else upper[0]
+                    direction = 1.0 if ox > float(ex.mean()) else -1.0
+                    flick = QPainterPath(QPointF(ox, oy))
+                    flick.quadTo(QPointF(ox + direction * r * 0.03, oy - r * 0.005),
+                                 QPointF(ox + direction * r * 0.05, oy - r * 0.035))
+                    p.setPen(QPen(_c(primary, 230 * face), max(1.2, r * 0.009)))
+                    p.drawPath(flick)
+
         # ── brows ───────────────────────────────────────────────────────────
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(QPen(_c(primary, 150 * face), 1.7))
@@ -1339,6 +1582,18 @@ class HoloAvatar:
         # ── mouth ───────────────────────────────────────────────────────────
         inner = self._ring(xs, ys, lm["lips_in"])
         open_h = inner.boundingRect().height()
+
+        # Red lips: the outer lip ring filled, the opening cut out of it.
+        lip = accent if self._muted else self.lip_color
+        lips_path = QPainterPath()
+        lips_path.addPolygon(self._ring(xs, ys, lm["lips_out"]))
+        lips_path.closeSubpath()
+        hole = QPainterPath()
+        hole.addPolygon(inner)
+        hole.closeSubpath()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(_blend(bg, lip, 200 * face)))
+        p.drawPath(lips_path.subtracted(hole) if self._mouth > 0.02 else lips_path)
 
         p.setPen(Qt.PenStyle.NoPen)
         if self._mouth > 0.02:
@@ -1366,5 +1621,5 @@ class HoloAvatar:
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(QPen(_c(primary, (150 + 70 * self._mouth) * face), 1.3))
         p.drawPolygon(inner)  # lip edge
-        p.setPen(QPen(_c(primary, 110 * face), 1.1))
+        p.setPen(QPen(_c(lip, 230 * face), 1.2))
         p.drawPolygon(self._ring(xs, ys, lm["lips_out"]))
