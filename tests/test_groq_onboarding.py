@@ -219,3 +219,30 @@ def test_pasted_groq_key_switches_provider_and_keeps_key(app, config_file):
         assert dialog._api_input.text() == "gsk_example_not_a_real_key"
     finally:
         dialog.reject()
+
+
+def test_groq_key_check_sends_a_user_agent(monkeypatch):
+    # Cloudflare in front of Groq answers urllib's default agent with 403.
+    import io
+    import json as _json
+
+    from gui import onboarding
+
+    seen = {}
+
+    class _Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(request, timeout=0):
+        seen["ua"] = request.get_header("User-agent")
+        return _Resp(_json.dumps({"data": [{"id": "llama-3.3-70b-versatile"}]}).encode())
+
+    monkeypatch.setattr(onboarding.urllib.request, "urlopen", fake_urlopen)
+    check = onboarding._GroqKeyCheck("gsk_example")
+    check.run()
+    assert seen["ua"] and "urllib" not in seen["ua"].lower()
+    assert check.ok and check.model == "llama-3.3-70b-versatile"

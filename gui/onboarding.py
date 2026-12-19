@@ -42,6 +42,7 @@ PRIVACY_NOTICE_VERSION = "1.0"
 GOOGLE_AI_STUDIO_URL = "https://aistudio.google.com/apikey"
 GROQ_KEYS_URL = "https://console.groq.com/keys"
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+GROQ_USER_AGENT = "JARVIS-Assistant/1.0"
 GROQ_STT_MODEL = "whisper-large-v3-turbo"
 # Chat models tried in this order; the first one the key can see is used. The
 # choice is shown before setup finishes and can be changed later in
@@ -171,6 +172,10 @@ class _GroqKeyCheck(QThread):
             headers={
                 "Authorization": f"Bearer {self._api_key}",
                 "Accept": "application/json",
+                # Groq sits behind Cloudflare, which refuses urllib's default
+                # "Python-urllib" agent with 403 (error 1010) before the key is
+                # even read.
+                "User-Agent": GROQ_USER_AGENT,
             },
             method="GET",
         )
