@@ -7,6 +7,7 @@ credential setup in one explicit flow. Network validation runs off the UI thread
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import urllib.error
 import urllib.request
 
@@ -81,6 +82,36 @@ _PERMISSION_ITEMS = (
         "Allow JARVIS to read or replace clipboard contents.",
     ),
 )
+
+
+def _chevron_url(color: str) -> str:
+    """A small down-arrow image for combo boxes, written once per colour.
+
+    Qt hides its native arrow as soon as a QComboBox is styled, which left the
+    AI choice looking like a plain label; this draws it back.
+    """
+    import tempfile
+
+    name = "jarvis_chevron_" + color.lstrip("#") + ".svg"
+    path = Path(tempfile.gettempdir()) / name
+    if not path.exists():
+        path.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8" viewBox="0 0 12 8">'
+            f'<path d="M1 1.5 6 6.5 11 1.5" fill="none" stroke="{color}" stroke-width="1.8" '
+            'stroke-linecap="round" stroke-linejoin="round"/></svg>',
+            encoding="utf-8",
+        )
+    return path.as_posix()
+
+
+def provider_for_key(key: str) -> str | None:
+    """Which provider a pasted key belongs to, from its well-known prefix."""
+    key = key.strip()
+    if key.startswith("gsk_"):
+        return "groq"
+    if key.startswith("AIza"):
+        return "gemini"
+    return None
 
 
 class _GeminiKeyCheck(QThread):
@@ -304,6 +335,15 @@ class OnboardingDialog(QDialog):
                 padding:9px 11px; min-height:24px;
             }}
             QLineEdit:focus, QComboBox:focus {{ border-color:{C.PRI}; }}
+            QComboBox {{ padding-right:34px; }}
+            QComboBox:hover {{ border-color:{C.BORDER_B}; }}
+            QComboBox::drop-down {{
+                subcontrol-origin:padding; subcontrol-position:center right;
+                width:30px; border:0;
+            }}
+            QComboBox::down-arrow {{
+                image:url("{_chevron_url(C.PRI)}"); width:12px; height:8px;
+            }}
             QCheckBox {{ color:{C.TEXT}; spacing:9px; background:transparent; }}
             QCheckBox::indicator {{
                 width:16px; height:16px;
@@ -524,8 +564,9 @@ class OnboardingDialog(QDialog):
             "Choose the AI that powers JARVIS: Groq (free, very fast) or Google Gemini.",
         )
         self._provider_combo = QComboBox()
-        self._provider_combo.addItem("Google Gemini", "gemini")
         self._provider_combo.addItem("Groq (free, very fast)", "groq")
+        self._provider_combo.addItem("Google Gemini", "gemini")
+        self._provider_combo.setCursor(Qt.CursorShape.PointingHandCursor)
         self._provider_combo.setMinimumHeight(40)
         self._provider_combo.currentIndexChanged.connect(self._provider_changed)
         layout.addWidget(self._provider_combo)
@@ -539,6 +580,7 @@ class OnboardingDialog(QDialog):
         self._api_input.setEchoMode(QLineEdit.EchoMode.Password)
         self._api_input.setPlaceholderText("AIza…")
         self._api_input.setMinimumHeight(44)
+        self._api_input.textChanged.connect(self._key_typed)
         layout.addWidget(self._api_input)
 
         self._show_key = QCheckBox()
@@ -649,7 +691,22 @@ class OnboardingDialog(QDialog):
         self._show_key.setText(self._t("Show API key"))
 
     def _provider(self) -> str:
-        return str(self._provider_combo.currentData() or "gemini")
+        return str(self._provider_combo.currentData() or "groq")
+
+    def _select_provider_for_key(self, key: str) -> None:
+        """Switch the AI choice to match a pasted key, keeping the key."""
+        wanted = provider_for_key(key)
+        if wanted is None or wanted == self._provider():
+            return
+        self._keep_key = True
+        try:
+            self._provider_combo.setCurrentIndex(self._provider_combo.findData(wanted))
+        finally:
+            self._keep_key = False
+
+    def _key_typed(self, text: str) -> None:
+        if self._worker is None:
+            self._select_provider_for_key(text)
 
     def _apply_provider_texts(self) -> None:
         if self._provider() == "groq":
@@ -675,7 +732,8 @@ class OnboardingDialog(QDialog):
             self._api_status.setStyleSheet(f"color:{C.TEXT_MED};")
 
     def _provider_changed(self, _index: int) -> None:
-        self._api_input.clear()
+        if not getattr(self, "_keep_key", False):
+            self._api_input.clear()
         self._apply_provider_texts()
 
     def _language_changed(self, _index: int) -> None:
@@ -733,6 +791,7 @@ class OnboardingDialog(QDialog):
 
     def _verify_api_key(self) -> None:
         key = self._api_input.text().strip()
+        self._select_provider_for_key(key)
         groq = self._provider() == "groq"
         if not key:
             self._api_status.setText(

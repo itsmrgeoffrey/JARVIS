@@ -201,3 +201,21 @@ def test_code_rain_falls_and_wraps(app):
     for _ in range(400):
         rain.step(0.1)
     assert all(h - length <= rain.rows for h, length in zip(rain.heads, rain.lengths))
+
+
+def test_pasted_groq_key_switches_provider_and_keeps_key(app, config_file):
+    from gui.onboarding import OnboardingDialog, provider_for_key
+
+    assert provider_for_key("gsk_abc") == "groq"
+    assert provider_for_key("AIzaXYZ") == "gemini"
+    assert provider_for_key("other") is None
+
+    dialog = OnboardingDialog(language="en")
+    try:
+        assert dialog._provider() == "groq"  # Groq is the first choice
+        dialog._provider_combo.setCurrentIndex(dialog._provider_combo.findData("gemini"))
+        dialog._api_input.setText("gsk_example_not_a_real_key")
+        assert dialog._provider() == "groq"
+        assert dialog._api_input.text() == "gsk_example_not_a_real_key"
+    finally:
+        dialog.reject()
