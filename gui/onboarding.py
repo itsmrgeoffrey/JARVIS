@@ -39,6 +39,19 @@ from memory.config_manager import get_country_code
 AGREEMENT_VERSION = "1.0"
 PRIVACY_NOTICE_VERSION = "1.0"
 GOOGLE_AI_STUDIO_URL = "https://aistudio.google.com/apikey"
+GROQ_KEYS_URL = "https://console.groq.com/keys"
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+GROQ_STT_MODEL = "whisper-large-v3-turbo"
+# Chat models tried in this order; the first one the key can see is used. The
+# choice is shown before setup finishes and can be changed later in
+# SETUP -> ENGINE & PROVIDERS.
+GROQ_CHAT_PREFERENCE = (
+    "openai/gpt-oss-120b",
+    "llama-3.3-70b-versatile",
+    "moonshotai/kimi-k2-instruct",
+    "qwen/qwen3-32b",
+    "openai/gpt-oss-20b",
+)
 
 _PERMISSION_ITEMS = (
     (
@@ -103,6 +116,63 @@ class _GeminiKeyCheck(QThread):
             except Exception:
                 detail = ""
             self.message = detail or f"Google API returned HTTP {exc.code}."
+        except urllib.error.URLError as exc:
+            self.message = f"Network error: {exc.reason}"
+        except (TimeoutError, OSError) as exc:
+            self.message = f"Connection failed: {exc}"
+        except Exception as exc:
+            self.message = f"Could not verify the key: {type(exc).__name__}."
+
+
+class _GroqKeyCheck(QThread):
+    """Validate a Groq API key and pick its chat model, off the UI thread."""
+
+    def __init__(self, api_key: str, parent=None):
+        super().__init__(parent)
+        self._api_key = api_key
+        self.ok = False
+        self.message = ""
+        self.model = ""
+
+    def run(self) -> None:
+        request = urllib.request.Request(
+            f"{GROQ_BASE_URL}/models",
+            headers={
+                "Authorization": f"Bearer {self._api_key}",
+                "Accept": "application/json",
+            },
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=12) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            ids = {
+                str(m.get("id"))
+                for m in (payload.get("data") or [])
+                if isinstance(m, dict) and m.get("id")
+            } if isinstance(payload, dict) else set()
+            if not ids:
+                self.message = "Groq returned no models for this key."
+                return
+            for model in GROQ_CHAT_PREFERENCE:
+                if model in ids:
+                    self.model = model
+                    break
+            if not self.model:
+                self.message = (
+                    "The key works, but none of the expected chat models are "
+                    "available to it: " + ", ".join(sorted(ids)[:8])
+                )
+                return
+            self.ok = True
+            self.message = f"Groq key verified. Using {self.model}."
+        except urllib.error.HTTPError as exc:
+            try:
+                payload = json.loads(exc.read().decode("utf-8"))
+                detail = payload.get("error", {}).get("message", "")
+            except Exception:
+                detail = ""
+            self.message = detail or f"Groq API returned HTTP {exc.code}."
         except urllib.error.URLError as exc:
             self.message = f"Network error: {exc.reason}"
         except (TimeoutError, OSError) as exc:
@@ -185,7 +255,7 @@ class OnboardingDialog(QDialog):
         self._country_code = get_country_code() or detect_country_code()
         self._reconfigure = bool(reconfigure)
         self._step = 3 if self._reconfigure else 0
-        self._worker: _GeminiKeyCheck | None = None
+        self._worker: _GeminiKeyCheck | _GroqKeyCheck | None = None
         self._permission_checks: dict[str, QCheckBox] = {}
         self._permission_descriptions: dict[str, QLabel] = {}
         self._labels: dict[str, QLabel] = {}
@@ -453,6 +523,13 @@ class OnboardingDialog(QDialog):
             "Connect Google Gemini",
             "JARVIS uses Gemini Live as its default Online assistant.",
         )
+        self._provider_combo = QComboBox()
+        self._provider_combo.addItem("Google Gemini", "gemini")
+        self._provider_combo.addItem("Groq (free, very fast)", "groq")
+        self._provider_combo.setMinimumHeight(40)
+        self._provider_combo.currentIndexChanged.connect(self._provider_changed)
+        layout.addWidget(self._provider_combo)
+
         self._api_hint = QLabel()
         self._api_hint.setWordWrap(True)
         self._api_hint.setStyleSheet(f"color:{C.TEXT_MED};")
@@ -474,7 +551,9 @@ class OnboardingDialog(QDialog):
 
         open_link = QPushButton()
         open_link.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl(GOOGLE_AI_STUDIO_URL))
+            lambda: QDesktopServices.openUrl(
+                QUrl(GROQ_KEYS_URL if self._provider() == "groq" else GOOGLE_AI_STUDIO_URL)
+            )
         )
         self._buttons["open_ai_studio"] = open_link
         layout.addWidget(open_link, 0, Qt.AlignmentFlag.AlignLeft)
@@ -549,7 +628,9 @@ class OnboardingDialog(QDialog):
         )
         self._agreement_check.setText(self._t("I have read and agree to these terms."))
         self._cloud_voice_check.setText(
-            self._t("I consent to sending voice audio to Google Gemini.")
+            self._t(
+                "I consent to sending voice audio to the cloud AI provider I choose (Google Gemini or Groq)."
+            )
         )
         self._agreement_browser.setHtml(self._agreement_html())
         for key, title, description in _PERMISSION_ITEMS:
@@ -560,23 +641,42 @@ class OnboardingDialog(QDialog):
                 "Voice input notice: when voice mode is active, microphone audio is sent to Google Gemini for processing. You can mute the microphone or disable microphone access in your operating system."
             )
         )
-        self._api_hint.setText(
-            self._t(
-                "Create an API key in Google AI Studio. JARVIS stores it in your local profile configuration; requests are sent directly to Google."
-            )
-        )
+        self._apply_provider_texts()
         self._country_combo.setAccessibleDescription(
             self._t("Choose your country or region.")
         )
         self._country_combo.setItemText(0, self._t("Select your country or region"))
         self._show_key.setText(self._t("Show API key"))
-        self._buttons["open_ai_studio"].setText(self._t("Open Google AI Studio"))
-        if self._api_status.text() == "":
-            self._api_status.setText(
+
+    def _provider(self) -> str:
+        return str(self._provider_combo.currentData() or "gemini")
+
+    def _apply_provider_texts(self) -> None:
+        if self._provider() == "groq":
+            self._api_hint.setText(
                 self._t(
-                    "Your key will be checked with Google's API before it is saved."
+                    "Create a free API key in the Groq console. Groq hears you (Whisper) and thinks; this computer's own voice speaks. JARVIS stores the key in your local profile configuration; requests are sent directly to Groq."
                 )
             )
+            self._api_input.setPlaceholderText("gsk_…")
+            self._buttons["open_ai_studio"].setText(self._t("Open Groq console"))
+            status = "Your key will be checked with Groq's API before it is saved."
+        else:
+            self._api_hint.setText(
+                self._t(
+                    "Create an API key in Google AI Studio. JARVIS stores it in your local profile configuration; requests are sent directly to Google."
+                )
+            )
+            self._api_input.setPlaceholderText("AIza…")
+            self._buttons["open_ai_studio"].setText(self._t("Open Google AI Studio"))
+            status = "Your key will be checked with Google's API before it is saved."
+        if self._worker is None:
+            self._api_status.setText(self._t(status))
+            self._api_status.setStyleSheet(f"color:{C.TEXT_MED};")
+
+    def _provider_changed(self, _index: int) -> None:
+        self._api_input.clear()
+        self._apply_provider_texts()
 
     def _language_changed(self, _index: int) -> None:
         language = self._language_combo.currentData()
@@ -633,8 +733,11 @@ class OnboardingDialog(QDialog):
 
     def _verify_api_key(self) -> None:
         key = self._api_input.text().strip()
+        groq = self._provider() == "groq"
         if not key:
-            self._api_status.setText(self._t("Enter a Gemini API key."))
+            self._api_status.setText(
+                self._t("Enter a Groq API key." if groq else "Enter a Gemini API key.")
+            )
             self._api_status.setStyleSheet(f"color:{C.RED};")
             self._api_input.setFocus()
             return
@@ -644,7 +747,8 @@ class OnboardingDialog(QDialog):
         self._api_status.setStyleSheet(f"color:{C.TEXT_MED};")
         self._next_btn.setEnabled(False)
         self._api_input.setEnabled(False)
-        self._worker = _GeminiKeyCheck(key, self)
+        self._provider_combo.setEnabled(False)
+        self._worker = (_GroqKeyCheck if groq else _GeminiKeyCheck)(key, self)
         self._worker.finished.connect(self._on_key_check_finished)
         self._worker.start()
 
@@ -656,23 +760,32 @@ class OnboardingDialog(QDialog):
         ok, message = worker.ok, worker.message
         worker.deleteLater()
         self._api_input.setEnabled(True)
+        self._provider_combo.setEnabled(True)
+        groq = isinstance(worker, _GroqKeyCheck)
         if not ok:
             self._api_status.setText(
                 self._t(
-                    "The Gemini API key could not be verified: {error}", error=message
+                    "The Groq API key could not be verified: {error}"
+                    if groq
+                    else "The Gemini API key could not be verified: {error}",
+                    error=message,
                 )
             )
             self._api_status.setStyleSheet(f"color:{C.RED};")
             self._next_btn.setEnabled(True)
             return
 
-        self._api_status.setText(self._t("API key verified."))
+        self._api_status.setText(self._t(message))
         self._api_status.setStyleSheet(f"color:{C.GREEN};")
         permissions = {
             key: check.isChecked() for key, check in self._permission_checks.items()
         }
+        key = self._api_input.text().strip()
         payload = {
-            "gemini_api_key": self._api_input.text().strip(),
+            "provider": "groq" if groq else "gemini",
+            "gemini_api_key": "" if groq else key,
+            "groq_api_key": key if groq else "",
+            "groq_model": worker.model if groq else "",
             "ui_language": self._language,
             "country_code": str(self._country_combo.currentData() or ""),
             "computer_permissions": permissions,

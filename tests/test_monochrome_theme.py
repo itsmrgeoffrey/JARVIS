@@ -73,7 +73,7 @@ def test_custom_colour_tints_interface_but_preserves_semantic_status_colors():
         assert min(distance, 1.0 - distance) < 0.02
 
     assert C.GREEN == "#00ff88"
-    assert C.ACC == "#ff6b00"
+    assert C.ACC == "#ff2a2a"
     assert C.ACC2 == "#ffcc00"
     assert C.RED == "#ff3355"
     assert C.MUTED_C == "#ff3366"

@@ -146,27 +146,28 @@ def test_default_accent_keeps_light_surfaces_white_and_neutral():
         assert C.BG == "#000000"
         assert C.PRI == "#ffffff"
         assert manager.apply(accent=DEFAULT_UI_COLOR)
-        assert C.BG == "#05090d"
-        assert C.PANEL == "#081018"
-        assert C.PANEL2 == "#0c1a28"
-        assert C.PANEL3 == "#102235"
+        assert C.BG == "#0b0605"
+        assert C.PANEL == "#120a08"
+        assert C.PANEL2 == "#160d0a"
+        assert C.PANEL3 == "#1f120d"
         assert C.PRI == DEFAULT_UI_COLOR
-        assert C.TEXT == "#8ffcff"
+        assert C.TEXT == "#ffe2a8"
 
         # Reproduce the UI sequence: White preset -> DEFAULT.
         assert manager.apply(mode="light", accent="#000000")
         assert C.BG == "#ffffff"
         assert C.PRI == "#000000"
         assert manager.apply(accent=DEFAULT_UI_COLOR)
-        assert C.BG == "#f8fafc"
+        assert C.BG == "#fbf7f2"
         assert C.PANEL == "#ffffff"
-        assert C.PANEL2 == "#f8fafc"
-        assert C.PANEL3 == "#f1f5f9"
-        assert C.PRI == DEFAULT_UI_COLOR
-        assert C.TEXT == "#1f2933"
+        assert C.PANEL2 == "#fbf7f2"
+        assert C.PANEL3 == "#f5ede4"
+        # Gold has no contrast on white, so the default uses Iron Man red there.
+        assert C.PRI == "#b3121f"
+        assert C.TEXT == "#2a1d17"
 
         # A genuinely custom accent still tints the surfaces by design.
         assert manager.apply(mode="light", accent="#20a0d0")
-        assert C.BG != "#f8fafc"
+        assert C.BG != "#fbf7f2"
     finally:
         manager.apply(mode="dark", accent=DEFAULT_UI_COLOR)

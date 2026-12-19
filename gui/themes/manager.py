@@ -239,6 +239,8 @@ class ThemeManager(QObject):
             "light",
             "black",
             "white",
+            "system",
+            "auto",
         }:
             return False
 

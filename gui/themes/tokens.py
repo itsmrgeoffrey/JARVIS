@@ -1,5 +1,10 @@
 """Semantic JARVIS theme tokens with independent theme and accent controls.
 
+The authored default is the Iron Man palette: gold linework and text on warm
+near-black in Dark mode, hot-rod red on warm white in Light mode (gold on white
+is unreadable), and red as the "speaking" accent in both. By default the mode
+follows the Windows light/dark app setting.
+
 Dark and Light control the pure black/white canvas. The selected custom hue
 is applied consistently to secondary surfaces, outlines, controls and HUD
 accents without changing the canvas mode.
@@ -22,11 +27,11 @@ class C:
     BORDER_B = "#1a5c7a"
     BORDER_A = "#0f4060"
     BORDER_H = "#2e7893"
-    PRI = "#00d4ff"
-    ACCENT = "#00d4ff"
+    PRI = "#ffb627"
+    ACCENT = "#ffb627"
     PRI_DIM = "#007a99"
     PRI_GHO = "#001f2e"
-    ACC = "#ff6b00"
+    ACC = "#ff2a2a"
     ACC2 = "#ffcc00"
     GREEN = "#00ff88"
     GREEN_D = "#00aa55"
@@ -79,57 +84,83 @@ class Focus:
     SELECTED_ALPHA = 64
 
 
-DEFAULT_UI_COLOR = "#00d4ff"
+DEFAULT_UI_COLOR = "#ffb627"  # Iron Man gold
+IRONMAN_RED = "#b3121f"  # primary on light surfaces, where gold has no contrast
 _THEME_SETTINGS = QSettings("JARVIS", "JARVIS")
-THEME_MODE = str(_THEME_SETTINGS.value("appearance/theme", "dark") or "dark").lower()
-if THEME_MODE not in {"dark", "light"}:
-    THEME_MODE = "dark"
+
+
+def system_theme_mode() -> str:
+    """'light' or 'dark' from the Windows "app mode" setting; dark elsewhere."""
+    import platform
+
+    if platform.system() != "Windows":
+        return "dark"
+    import winreg
+
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        ) as key:
+            value, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+    except FileNotFoundError:
+        # Windows has never written the value: its own default is light.
+        return "light"
+    return "light" if int(value) == 1 else "dark"
+
+
+THEME_PREFERENCE = str(
+    _THEME_SETTINGS.value("appearance/theme", "system") or "system"
+).lower()
+if THEME_PREFERENCE not in {"dark", "light", "system"}:
+    THEME_PREFERENCE = "system"
+THEME_MODE = system_theme_mode() if THEME_PREFERENCE == "system" else THEME_PREFERENCE
 
 # Custom Colour tints the canvas and every surface. Black/White presets
 # switch to a separate neutral palette with monochrome foregrounds.
 _DARK_SURFACES = {
-    # Near-black blue surfaces keep the HUD depth while remaining hue-tintable.
-    # The DEFAULT cyan uses these neutral bases; custom accents tint each level.
-    "BG": "#05090d",
-    "PANEL": "#081018",
-    "PANEL2": "#0c1a28",
-    "PANEL3": "#102235",
-    "DARK": "#05090d",
-    "BAR_BG": "#05090d",
+    # Warm near-black, like the inside of the suit: deep enough for the gold
+    # linework to glow, still hue-tintable by a custom accent.
+    "BG": "#0b0605",
+    "PANEL": "#120a08",
+    "PANEL2": "#160d0a",
+    "PANEL3": "#1f120d",
+    "DARK": "#0b0605",
+    "BAR_BG": "#0b0605",
 }
 _LIGHT_SURFACES = {
-    "BG": "#f8fafc",
+    "BG": "#fbf7f2",
     "PANEL": "#ffffff",
-    "PANEL2": "#f8fafc",
-    "PANEL3": "#f1f5f9",
-    "DARK": "#f8fafc",
-    "BAR_BG": "#f8fafc",
+    "PANEL2": "#fbf7f2",
+    "PANEL3": "#f5ede4",
+    "DARK": "#fbf7f2",
+    "BAR_BG": "#fbf7f2",
 }
 _DARK_ACCENT_BASE = {
-    "BORDER": "#0d3347",
-    "BORDER_B": "#1a5c7a",
-    "BORDER_A": "#0f4060",
-    "BORDER_H": "#2e7893",
+    "BORDER": "#3d2410",
+    "BORDER_B": "#7a4a14",
+    "BORDER_A": "#5a3510",
+    "BORDER_H": "#a8661c",
     "PRI": DEFAULT_UI_COLOR,
-    "PRI_DIM": "#007a99",
-    "PRI_GHO": "#001f2e",
-    "TEXT": "#8ffcff",
-    "TEXT_DIM": "#3a8a9a",
-    "TEXT_MED": "#5ab8cc",
-    "WHITE": "#d8f8ff",
+    "PRI_DIM": "#b37a10",
+    "PRI_GHO": "#2a1806",
+    "TEXT": "#ffe2a8",
+    "TEXT_DIM": "#9a7a4a",
+    "TEXT_MED": "#d1a868",
+    "WHITE": "#fff3dc",
 }
 _LIGHT_ACCENT_BASE = {
-    "BORDER": "#d8dee5",
-    "BORDER_B": "#b7c1cc",
-    "BORDER_A": "#c6d0da",
-    "BORDER_H": "#98a6b2",
-    "PRI": DEFAULT_UI_COLOR,
-    "PRI_DIM": "#007a99",
-    "PRI_GHO": "#e8f7fb",
-    "TEXT": "#1f2933",
-    "TEXT_DIM": "#61707d",
-    "TEXT_MED": "#45515d",
-    "WHITE": "#111820",
+    "BORDER": "#e6d9cc",
+    "BORDER_B": "#cdb59c",
+    "BORDER_A": "#dac6b1",
+    "BORDER_H": "#b08a62",
+    "PRI": IRONMAN_RED,
+    "PRI_DIM": "#8a0e18",
+    "PRI_GHO": "#fbe9e7",
+    "TEXT": "#2a1d17",
+    "TEXT_DIM": "#7a6658",
+    "TEXT_MED": "#5a4638",
+    "WHITE": "#1a110c",
 }
 _HUE_LINKED = tuple((*_DARK_SURFACES.keys(), *_DARK_ACCENT_BASE.keys()))
 _STATUS_COLORS = ("ACC", "ACC2", "GREEN", "GREEN_D", "RED", "MUTED_C")
@@ -271,7 +302,9 @@ def _apply_palette() -> None:
                 }
             value = neutral[key]
         elif key == "PRI":
-            value = _ACTIVE_ACCENT
+            # Gold is the default accent, but it has no contrast on white:
+            # the default palette uses its authored Iron Man red there.
+            value = base if default_accent and THEME_MODE == "light" else _ACTIVE_ACCENT
         elif default_accent:
             # DEFAULT restores the authored JARVIS cyan palette exactly;
             # hue shifting is reserved for a genuinely custom colour.
@@ -313,16 +346,21 @@ def apply_ui_accent(accent_hex: str) -> bool:
 
 
 def apply_ui_theme(mode: str) -> bool:
-    """Switch between near-black and white surfaces, preserving custom accent."""
-    global THEME_MODE
+    """Switch between near-black and white surfaces, preserving custom accent.
+
+    'system' (or 'auto') follows the Windows light/dark app setting."""
+    global THEME_MODE, THEME_PREFERENCE
     selected = str(mode or "").strip().lower()
     if selected in {"black", "dark"}:
         selected = "dark"
     elif selected in {"white", "light"}:
         selected = "light"
+    elif selected in {"system", "auto"}:
+        selected = "system"
     else:
         return False
-    THEME_MODE = selected
+    THEME_PREFERENCE = selected
+    THEME_MODE = system_theme_mode() if selected == "system" else selected
     _THEME_SETTINGS.setValue("appearance/theme", selected)
     _THEME_SETTINGS.sync()
     _apply_palette()
@@ -332,6 +370,11 @@ def apply_ui_theme(mode: str) -> bool:
 def current_theme_mode() -> str:
     """Return the currently active appearance mode."""
     return THEME_MODE
+
+
+def current_theme_preference() -> str:
+    """'dark', 'light' or 'system' — what the user chose, not what is showing."""
+    return THEME_PREFERENCE
 
 
 def current_palette() -> dict[str, str]:

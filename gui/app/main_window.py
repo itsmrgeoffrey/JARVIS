@@ -171,6 +171,51 @@ def _read_full_config() -> dict:
         return {}
 
 
+def _save_groq_pipeline(api_key: str, model: str) -> None:
+    """Make Groq the Online engine: Groq Whisper hears, a Groq model thinks and
+    this computer's own voice speaks. Runs once, from first-run setup; every
+    value stays editable in SETUP -> ENGINE & PROVIDERS."""
+    from gui.onboarding import GROQ_BASE_URL, GROQ_STT_MODEL
+    from memory.config_manager import (
+        PROVIDER_MODE_PIPELINE,
+        save_pipeline,
+        save_provider_config,
+        save_providers,
+    )
+
+    save_provider_config(
+        "whisper",
+        {
+            "catalog": "groq",
+            "backend": "api",
+            "base_url": GROQ_BASE_URL,
+            "model": GROQ_STT_MODEL,
+            "api_key": api_key,
+        },
+        environment="online",
+    )
+    save_provider_config(
+        "openai_compat",
+        {
+            "catalog": "groq",
+            "base_url": GROQ_BASE_URL,
+            "model": model,
+            "api_key": api_key,
+        },
+        environment="online",
+    )
+    save_provider_config("system_tts", {"catalog": "system"}, environment="online")
+    save_pipeline(
+        stt="whisper", llm="openai_compat", tts="system_tts", environment="online"
+    )
+    save_providers(
+        mode=PROVIDER_MODE_PIPELINE,
+        environment="online",
+        selection="online",
+        online_mode=PROVIDER_MODE_PIPELINE,
+    )
+
+
 def _read_json_list(path: Path, key: str) -> list[dict]:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
@@ -350,6 +395,10 @@ class HudCanvas(QWidget):
         from memory.config_manager import get_hud_style
 
         self.hud_style = get_hud_style()
+        if self.hud_style == "face":
+            from core.avatar import HoloAvatar
+
+            self._avatar = HoloAvatar()
         self._core_phase = 0.0
         self._orb_pts, self._orb_edges = self._make_orb_points(320)
         self._orb_ph = [random.uniform(0.0, 6.2832) for _ in self._orb_pts]
@@ -2199,7 +2248,7 @@ class CustomizeOverlay(QWidget):
             QPushButton:hover {{ color:{C.TEXT}; border-color:{C.BORDER_B}; }}
             QPushButton:focus {{ border:2px solid {C.PRI}; }}
         """)
-        df_btn.setToolTip("Restore the default JARVIS cyan accent")
+        df_btn.setToolTip("Restore the default Iron Man red and gold")
         df_btn.clicked.connect(lambda: self._set_color(DEFAULT_UI_COLOR))
         clr_hdr.addWidget(df_btn)
         lay.addLayout(clr_hdr)
@@ -2224,7 +2273,7 @@ class CustomizeOverlay(QWidget):
 
         self._hex_input = QLineEdit(self._sel_color)
         self._hex_input.setPlaceholderText(
-            _translate("#00d4ff   (custom hex colour)", self._language)
+            _translate("#ffb627   (custom hex colour)", self._language)
         )
         self._hex_input.setFont(QFont(FONT_MONO, 10))
         self._hex_input.setFixedHeight(28)
@@ -19522,12 +19571,20 @@ new QWebChannel(qt.webChannelTransport,channel=>{const bridge=channel.objects.br
 
         if not isinstance(payload, dict):
             return
-        key = str(payload.get("gemini_api_key") or "").strip()
-        if not key:
+        use_groq = str(payload.get("provider") or "gemini") == "groq"
+        key = str(
+            payload.get("groq_api_key" if use_groq else "gemini_api_key") or ""
+        ).strip()
+        groq_model = str(payload.get("groq_model") or "").strip()
+        if not key or (use_groq and not groq_model):
             QMessageBox.warning(
                 self,
                 self._tr("Setup"),
-                self._tr("A Gemini API key is required to start JARVIS."),
+                self._tr(
+                    "A verified Groq API key is required to start JARVIS."
+                    if use_groq
+                    else "A Gemini API key is required to start JARVIS."
+                ),
             )
             return
 
@@ -19563,7 +19620,7 @@ new QWebChannel(qt.webChannelTransport,channel=>{const bridge=channel.objects.br
             "Linux": "linux",
         }.get(platform.system(), "linux")
 
-        updates = {"gemini_api_key": key}
+        updates = {} if use_groq else {"gemini_api_key": key}
         if not reconfigure:
             permissions = payload.get("computer_permissions")
             permissions = permissions if isinstance(permissions, dict) else {}
@@ -19599,6 +19656,8 @@ new QWebChannel(qt.webChannelTransport,channel=>{const bridge=channel.objects.br
 
         try:
             update_json(API_FILE, lambda current: current.update(updates))
+            if use_groq:
+                _save_groq_pipeline(key, groq_model)
         except Exception as exc:
             QMessageBox.critical(
                 self,
