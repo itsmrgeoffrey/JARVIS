@@ -34,6 +34,8 @@ from PyQt6.QtGui import (
     QBrush,
     QColor,
     QConicalGradient,
+    QFont,
+    QPixmap,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -121,6 +123,88 @@ def _blend(bg: QColor, col: QColor, a: float) -> QColor:
         int(bg.green() + (col.green() - bg.green()) * f),
         int(bg.blue() + (col.blue() - bg.blue()) * f),
     )
+
+
+# ── code rain ─────────────────────────────────────────────────────────────────
+#
+# Faint columns of falling code inside her silhouette, so she reads as a
+# being made of data. Deliberately subtle: a shimmer under the face, never
+# strong enough to compete with the eyes and mouth.
+
+_RAIN_GLYPHS = "0123456789ABCDEF<>=+*:/"
+_RAIN_ALPHA = 0.55  # overall strength; the face must stay the subject
+
+
+class CodeRain:
+    def __init__(self, columns: int = 34, rows: int = 52) -> None:
+        self.columns, self.rows = columns, rows
+        rnd = random.Random(7)
+        self.heads = [rnd.uniform(-rows, rows) for _ in range(columns)]
+        self.speeds = [rnd.uniform(7.0, 15.0) for _ in range(columns)]
+        self.lengths = [rnd.randint(8, 18) for _ in range(columns)]
+        self.grid = [[rnd.randrange(len(_RAIN_GLYPHS)) for _ in range(rows)] for _ in range(columns)]
+        self._rnd = rnd
+        self._atlas_key = None
+        self._atlas: list[QPixmap] = []
+        self._head_atlas: list[QPixmap] = []
+
+    def step(self, dt: float, boost: float = 0.0) -> None:
+        for c in range(self.columns):
+            self.heads[c] += self.speeds[c] * dt * (1.0 + boost)
+            if self.heads[c] - self.lengths[c] > self.rows:
+                self.heads[c] = -self._rnd.uniform(0, self.rows * 0.5)
+                self.speeds[c] = self._rnd.uniform(7.0, 15.0)
+        # A few glyphs change each frame so the columns flicker as they fall.
+        for _ in range(6):
+            c = self._rnd.randrange(self.columns)
+            self.grid[c][self._rnd.randrange(self.rows)] = self._rnd.randrange(len(_RAIN_GLYPHS))
+
+    def _glyphs(self, cell: int, color: QColor) -> None:
+        key = (cell, color.rgb())
+        if key == self._atlas_key:
+            return
+        self._atlas_key = key
+        font = QFont("Consolas")
+        font.setPixelSize(max(6, int(cell * 0.95)))
+        font.setBold(True)
+
+        def bake(col: QColor) -> list[QPixmap]:
+            out = []
+            for ch in _RAIN_GLYPHS:
+                pm = QPixmap(cell, cell)
+                pm.fill(Qt.GlobalColor.transparent)
+                g = QPainter(pm)
+                g.setFont(font)
+                g.setPen(col)
+                g.drawText(QRectF(0, 0, cell, cell), Qt.AlignmentFlag.AlignCenter, ch)
+                g.end()
+                out.append(pm)
+            return out
+
+        self._atlas = bake(color)
+        self._head_atlas = bake(QColor(255, 250, 235))
+
+    def paint(self, p: QPainter, clip: QPainterPath, left: float, top: float, width: float, height: float,
+              color: QColor, strength: float = 1.0) -> None:
+        cell = max(6, int(width / self.columns))
+        rows = min(self.rows, int(height / cell) + 1)
+        self._glyphs(cell, color)
+        p.save()
+        p.setClipPath(clip, Qt.ClipOperation.IntersectClip)
+        base = _RAIN_ALPHA * max(0.0, min(1.0, strength))
+        for c in range(self.columns):
+            x = left + c * cell
+            head = self.heads[c]
+            length = self.lengths[c]
+            for k in range(length):
+                row = int(head) - k
+                if row < 0 or row >= rows:
+                    continue
+                fade = (1.0 - k / length) ** 1.6
+                atlas = self._head_atlas if k == 0 else self._atlas
+                p.setOpacity(base * (0.9 if k == 0 else 0.55 * fade))
+                p.drawPixmap(int(x), int(top + row * cell), atlas[self.grid[c][row]])
+        p.restore()
 
 
 # ── Iron Man HUD effects ──────────────────────────────────────────────────────
@@ -341,6 +425,7 @@ class HoloAvatar:
 
         self._t = 0.0
         self.fx = IronHudFx()
+        self.rain = CodeRain()
         self._muted = False
         self.lip_color = QColor("#e0263a")
         self._sway = 0.0  # integrated sway phase — see step()
@@ -468,6 +553,7 @@ class HoloAvatar:
         live = speaking and not muted
         self._muted = muted
         self.fx.step(dt, state, speaking, muted, amp)
+        self.rain.step(dt, boost=0.8 * self.fx.think + 0.4 * self.fx.talk)
 
         # Idle sway. The phase is *integrated* rather than taken as
         # sin(t * rate * speed): multiplying absolute time by a speed that
@@ -915,6 +1001,15 @@ class HoloAvatar:
                 pt(side * 0.56, 0.10), pt(side * 0.50, -0.40), pt(side * (0.57 + sway), -0.95)
             )
             p.drawPath(strand)
+
+        # Faint code rain through her hair, face and shoulders.
+        silhouette = QPainterPath(back_hair)
+        silhouette = silhouette.united(shoulders).united(neck).united(face).united(hair)
+        self.rain.paint(
+            p, silhouette, cx - 0.70 * r, cy - 1.06 * r, 1.40 * r, 2.36 * r,
+            primary, strength=0.0 if self._muted else 1.0,
+        )
+        p.setOpacity(1.0)
 
         # Existing eye state, gaze and brow movement remain live.
         visibility = max(0.035, 1.0 - self._blink)

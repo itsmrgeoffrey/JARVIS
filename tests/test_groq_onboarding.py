@@ -188,3 +188,15 @@ def test_helmet_paints_only_after_power_on(app):
 
     assert draw(0.3).red() == 0
     assert draw(1.0).red() > 120
+
+
+def test_code_rain_falls_and_wraps(app):
+    from core.avatar import CodeRain
+
+    rain = CodeRain(columns=4, rows=10)
+    start = list(rain.heads)
+    rain.step(0.1)
+    assert all(after > before for before, after in zip(start, rain.heads))
+    for _ in range(400):
+        rain.step(0.1)
+    assert all(h - length <= rain.rows for h, length in zip(rain.heads, rain.lengths))
