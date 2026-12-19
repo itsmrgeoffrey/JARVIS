@@ -143,7 +143,7 @@ def test_face_is_default_and_paints_while_talking(app, config_file):
 
     assert config_manager.get_hud_style() == "face"
     av = HoloAvatar()
-    for _ in range(10):
+    for _ in range(100):  # past the 2.8 s boot reveal
         av.step(1 / 30, 0.7, speaking=True, state="SPEAKING")
     img = QImage(300, 320, QImage.Format.Format_ARGB32)
     img.fill(QColor("#0b0605"))
@@ -153,3 +153,38 @@ def test_face_is_default_and_paints_while_talking(app, config_file):
     # The reactor at the collarbone glows red below the chin.
     glow = img.pixelColor(150, int(160 + 1.14 * 110))
     assert glow.red() > glow.blue() + 60
+
+
+def test_hud_effects_boot_think_and_ripple(app):
+    from core.avatar import BOOT_SECONDS, IronHudFx
+
+    fx = IronHudFx()
+    fx.step(0.1, "INITIALISING", False, False, 0.0)
+    assert 0 < fx.boot < 1 and fx.boot_clip(100, 100, 50) is not None
+    for _ in range(int(BOOT_SECONDS * 30) + 5):
+        fx.step(1 / 30, "THINKING", False, False, 0.0)
+    assert fx.boot == 1.0 and fx.boot_clip(100, 100, 50) is None
+    assert fx.think > 0.9
+    for _ in range(30):
+        fx.step(1 / 30, "SPEAKING", True, False, 0.8)
+    assert fx.ripples and fx.talk > 0.9
+    for _ in range(60):
+        fx.step(1 / 30, "LISTENING", False, False, 0.0)
+    assert not fx.ripples
+
+
+def test_helmet_paints_only_after_power_on(app):
+    from PyQt6.QtGui import QColor, QImage, QPainter
+
+    from core.armor_helmet import paint_helmet
+
+    def draw(boot):
+        img = QImage(200, 240, QImage.Format.Format_ARGB32)
+        img.fill(QColor("#000000"))
+        p = QPainter(img)
+        paint_helmet(p, 20, 20, 160, QColor("#ffb627"), QColor("#ff2a2a"), QColor("#000000"), 1.0, boot=boot)
+        p.end()
+        return img.pixelColor(100, 70)  # the red shell above the visor
+
+    assert draw(0.3).red() == 0
+    assert draw(1.0).red() > 120

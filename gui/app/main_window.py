@@ -848,7 +848,8 @@ class HudCanvas(QWidget):
             return
         painter.save()
         painter.setFont(QFont(FONT_MONO, 9))
-        color = QColor(C.GREEN)
+        # Gold code rain in the face (command-centre) HUD, green elsewhere.
+        color = QColor(C.PRI_DIM if self.hud_style == "face" else C.GREEN)
         line_height = 14
         for stream in self._matrix_streams:
             x = int(stream["x"] * max(1, width - 12))
@@ -1235,7 +1236,7 @@ class HudCanvas(QWidget):
                 elif self.state in ("THINKING", "PROCESSING"):
                     _acc = qcol(C.ACC2)
                 elif self.state == "LISTENING":
-                    _acc = qcol(C.GREEN)
+                    _acc = qcol(C.PRI)
                 else:
                     _acc = qcol(C.PRI)
             self._avatar.paint(p, cx, _head_cy, _r_head, _main, _acc, qcol(C.BG))
@@ -1322,6 +1323,31 @@ class HudCanvas(QWidget):
                 else:
                     cl = qcol(C.BORDER_B)
             p.fillRect(QRectF(wx0 + i * bw, wy + 20 - hgt, bw - 1, hgt), cl)
+
+        # Command-centre corner: the armour helmet, beside the face.
+        if self._avatar is not None and self.hud_style == "face":
+            from core.armor_helmet import paint_helmet
+
+            fx = self._avatar.fx
+            _hs = max(64.0, min(150.0, fw * 0.17))
+            paint_helmet(
+                p,
+                16.0,
+                16.0,
+                _hs,
+                qcol(C.MUTED_C)
+                if self.muted
+                # Gold trim on the red shell; a deeper gold on white surfaces,
+                # where the theme's primary colour is red.
+                else qcol("#c98a12" if current_theme_mode() == "light" else C.PRI),
+                qcol(C.ACC),
+                qcol(C.BG),
+                fx.t,
+                boot=fx.boot,
+                level=fx.level,
+                thinking=fx.think,
+                talking=fx.talk,
+            )
 
         p.setClipping(False)
         p.setPen(QPen(qcol(C.BORDER_B, 46), 1))

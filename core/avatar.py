@@ -33,6 +33,7 @@ from PyQt6.QtCore import QLineF, QPointF, QRectF, Qt
 from PyQt6.QtGui import (
     QBrush,
     QColor,
+    QConicalGradient,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -122,6 +123,178 @@ def _blend(bg: QColor, col: QColor, a: float) -> QColor:
     )
 
 
+# ── Iron Man HUD effects ──────────────────────────────────────────────────────
+#
+# Everything that moves *around* the face rather than *in* it: the boot-up
+# sequence, the targeting rings, the thinking radar and the speaking ripples.
+# Kept apart from HoloAvatar so the face stays a face; the avatar only steps it
+# and asks it to paint behind and in front of the portrait.
+
+BOOT_SECONDS = 2.8
+_RIPPLE_LIFE = 1.15
+_RIPPLE_GAP = 0.28
+
+
+def _ease_out(x: float) -> float:
+    x = max(0.0, min(1.0, x))
+    return 1.0 - (1.0 - x) ** 3
+
+
+def _phase(x: float, start: float, end: float) -> float:
+    """0..1 progress of x through [start, end]."""
+    return max(0.0, min(1.0, (x - start) / (end - start)))
+
+
+class IronHudFx:
+    def __init__(self) -> None:
+        self.t = 0.0
+        self.boot = 0.0  # 0..1 through the start-up sequence
+        self.think = 0.0  # 0..1 smoothed "thinking" weight
+        self.talk = 0.0  # 0..1 smoothed "speaking" weight
+        self.level = 0.0  # 0..1 smoothed voice level
+        self.spin = [0.0, 0.0, 0.0]  # ring angles, radians
+        self.ripples: list[float] = []  # birth times
+        self._last_ripple = -9.0
+
+    def step(self, dt: float, state: str, speaking: bool, muted: bool, amp: float) -> None:
+        self.t += dt
+        self.boot = min(1.0, self.boot + dt / BOOT_SECONDS)
+        thinking = str(state).upper() in ("THINKING", "PROCESSING")
+        live = speaking and not muted
+
+        def toward(cur, tgt, tau):
+            return cur + (tgt - cur) * (1.0 - math.exp(-dt / tau))
+
+        self.think = toward(self.think, 1.0 if thinking else 0.0, 0.25)
+        self.talk = toward(self.talk, 1.0 if live else 0.0, 0.18)
+        self.level = toward(self.level, amp, 0.08)
+
+        speed = (0.25 if muted else 1.0) * (1.0 + 2.6 * self.think + 0.7 * self.talk)
+        # Spinning up from rest during boot reads as the suit powering on.
+        speed *= 0.15 + 0.85 * _ease_out(self.boot * 1.6)
+        for i, rate in enumerate((0.42, -0.24, 0.15)):
+            self.spin[i] = (self.spin[i] + rate * speed * dt) % (2 * math.pi)
+
+        if live and amp > 0.22 and self.t - self._last_ripple >= _RIPPLE_GAP:
+            self.ripples.append(self.t)
+            self._last_ripple = self.t
+        self.ripples = [b for b in self.ripples if self.t - b < _RIPPLE_LIFE]
+
+    # ── painting ──────────────────────────────────────────────────────────────
+
+    def paint_back(self, p, cx, cy, r, primary, accent, bg, muted: bool) -> None:
+        """Rings and radar, behind the portrait."""
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        hc = QPointF(cx, cy + 0.12 * r)  # rings centre on the head and shoulders
+        energy = 0.55 + 0.25 * self.level + 0.2 * self.think
+        draw_in = _ease_out(_phase(self.boot, 0.0, 0.45))
+        if draw_in <= 0.0:
+            p.restore()
+            return
+        col = accent if self.think > 0.5 and not muted else primary
+
+        def arc(radius, start_rad, span_rad, width, alpha):
+            rect = QRectF(hc.x() - radius, hc.y() - radius, radius * 2, radius * 2)
+            p.setPen(QPen(_c(col, alpha), width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
+            p.drawArc(
+                rect,
+                int(math.degrees(start_rad) * 16),
+                int(math.degrees(span_rad * draw_in) * 16),
+            )
+
+        # Ring 1: four heavy segments.
+        r1 = 1.14 * r
+        for k in range(4):
+            arc(r1, self.spin[0] + k * math.pi / 2, math.radians(58), max(2.0, r * 0.022), 150 * energy)
+
+        # Ring 2: a fine scale with long ticks every 30 degrees.
+        r2 = 1.25 * r
+        arc(r2, 0.0, 2 * math.pi, max(1.0, r * 0.004), 90 * energy)
+        ticks = int(72 * draw_in)
+        for k in range(ticks):
+            a = self.spin[1] + k * math.radians(5)
+            long_tick = k % 6 == 0
+            inner = r2 - (0.045 if long_tick else 0.02) * r
+            p.setPen(QPen(_c(col, (170 if long_tick else 95) * energy), max(1.0, r * 0.005)))
+            p.drawLine(
+                QPointF(hc.x() + math.cos(a) * inner, hc.y() - math.sin(a) * inner),
+                QPointF(hc.x() + math.cos(a) * r2, hc.y() - math.sin(a) * r2),
+            )
+
+        # Ring 3: three uneven arcs and a pointer, turning slowly.
+        r3 = 1.36 * r
+        for start, span in ((0.0, 22), (0.9, 88), (3.3, 38)):
+            arc(r3, self.spin[2] + start, math.radians(span), max(1.5, r * 0.012), 125 * energy)
+        a = self.spin[2] + 0.9
+        tip = QPointF(hc.x() + math.cos(a) * (r3 + 0.05 * r), hc.y() - math.sin(a) * (r3 + 0.05 * r))
+        left = QPointF(hc.x() + math.cos(a + 0.05) * (r3 + 0.11 * r), hc.y() - math.sin(a + 0.05) * (r3 + 0.11 * r))
+        right = QPointF(hc.x() + math.cos(a - 0.05) * (r3 + 0.11 * r), hc.y() - math.sin(a - 0.05) * (r3 + 0.11 * r))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(_c(accent, 200 * draw_in)))
+        p.drawPolygon(QPolygonF([tip, left, right]))
+
+        # Thinking: a radar sweep and three dots chasing round ring 2.
+        if self.think > 0.02:
+            sweep_a = math.degrees(self.t * 2.4) % 360
+            cg = QConicalGradient(hc, sweep_a)
+            cg.setColorAt(0.00, _c(accent, 120 * self.think))
+            cg.setColorAt(0.12, _c(accent, 0))
+            cg.setColorAt(1.00, _c(accent, 0))
+            p.setBrush(QBrush(cg))
+            p.drawEllipse(hc, r2, r2)
+            for k in range(3):
+                da = self.t * 3.1 + k * 0.32
+                dot = QPointF(hc.x() + math.cos(da) * r2, hc.y() - math.sin(da) * r2)
+                p.setBrush(QBrush(_c(accent, (230 - 60 * k) * self.think)))
+                p.drawEllipse(dot, r * (0.022 - 0.005 * k), r * (0.022 - 0.005 * k))
+        p.restore()
+
+    def boot_clip(self, cx, cy, r) -> float | None:
+        """Screen y the portrait is revealed down to, or None once booted."""
+        reveal = _phase(self.boot, 0.18, 0.78)
+        if reveal >= 1.0:
+            return None
+        top, bottom = cy - 1.08 * r, cy + 1.32 * r
+        return top + (bottom - top) * _ease_out(reveal)
+
+    def paint_front(self, p, cx, cy, r, primary, accent, bg) -> None:
+        """Speaking ripples, the boot scan line and the power-on flash."""
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        rc = QPointF(cx, cy + 1.14 * r)  # the reactor
+        for born in self.ripples:
+            age = (self.t - born) / _RIPPLE_LIFE
+            radius = r * (0.08 + 0.95 * _ease_out(age))
+            p.setPen(QPen(_c(accent, 190 * (1.0 - age) ** 1.6), max(1.0, r * 0.012 * (1.0 - age) + 1)))
+            p.drawEllipse(rc, radius, radius * 0.92)
+
+        scan_y = self.boot_clip(cx, cy, r)
+        if scan_y is not None and self.boot > 0.18:
+            grad = QLinearGradient(QPointF(0, scan_y - r * 0.08), QPointF(0, scan_y))
+            grad.setColorAt(0.0, _c(primary, 0))
+            grad.setColorAt(1.0, _c(primary, 110))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(grad))
+            p.drawRect(QRectF(cx - 0.75 * r, scan_y - r * 0.08, 1.5 * r, r * 0.08))
+            p.setPen(QPen(_c(QColor(255, 255, 255), 230), max(1.0, r * 0.006)))
+            p.drawLine(QPointF(cx - 0.75 * r, scan_y), QPointF(cx + 0.75 * r, scan_y))
+
+        flash = _phase(self.boot, 0.74, 0.86) * (1.0 - _phase(self.boot, 0.86, 1.0))
+        if flash > 0.0:
+            fr = r * (0.2 + 1.4 * _phase(self.boot, 0.74, 1.0))
+            g = QRadialGradient(rc, fr)
+            g.setColorAt(0.0, _c(QColor(255, 255, 255), 230 * flash))
+            g.setColorAt(0.25, _c(accent, 160 * flash))
+            g.setColorAt(1.0, _c(accent, 0))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(g))
+            p.drawEllipse(rc, fr, fr)
+        p.restore()
+
+
 class HoloAvatar:
     """Animated holographic head. One instance per HUD canvas.
 
@@ -167,6 +340,9 @@ class HoloAvatar:
         self._v = np.empty((n, 3), dtype=np.float32)
 
         self._t = 0.0
+        self.fx = IronHudFx()
+        self._muted = False
+        self.lip_color = QColor("#e0263a")
         self._sway = 0.0  # integrated sway phase — see step()
         self._yaw = 0.0
         self._pitch = 0.0
@@ -290,6 +466,8 @@ class HoloAvatar:
         t = self._t
         amp = max(0.0, min(1.0, float(amp)))
         live = speaking and not muted
+        self._muted = muted
+        self.fx.step(dt, state, speaking, muted, amp)
 
         # Idle sway. The phase is *integrated* rather than taken as
         # sin(t * rate * speed): multiplying absolute time by a speed that
@@ -545,7 +723,16 @@ class HoloAvatar:
         p.drawEllipse(QRectF(cx - ar, cy - ar, ar * 2, ar * 2))
 
         if self.shaded:
-            self._paint_portrait(p, cx, cy, r, primary, accent, bg, amp)
+            self.fx.paint_back(p, cx, cy, r, primary, accent, bg, self._muted)
+            reveal_to = self.fx.boot_clip(cx, cy, r)
+            if reveal_to is None:
+                self._paint_portrait(p, cx, cy, r, primary, accent, bg, amp)
+            elif reveal_to > cy - 1.08 * r:
+                p.save()
+                p.setClipRect(QRectF(cx - 2.0 * r, cy - 1.2 * r, 4.0 * r, reveal_to - (cy - 1.2 * r)))
+                self._paint_portrait(p, cx, cy, r, primary, accent, bg, amp)
+                p.restore()
+            self.fx.paint_front(p, cx, cy, r, primary, accent, bg)
             return
 
         verts, norms = self._pose()
@@ -826,9 +1013,12 @@ class HoloAvatar:
             pt(-mouth_w * 0.55, mouth_y - mouth_h),
             pt(-mouth_w, mouth_y),
         )
-        lip_tone = _blend(_blend(bg, primary, 90), accent, 120 + 40 * opening)
+        # Lips keep their own red in every state (the accent turns gold while
+        # listening); only a muted assistant greys them with everything else.
+        lip = accent if self._muted else self.lip_color
+        lip_tone = _blend(_blend(bg, primary, 90), lip, 120 + 40 * opening)
         p.setBrush(QBrush(lip_tone))
-        p.setPen(QPen(_c(accent, 200), max(1.0, r * 0.009)))
+        p.setPen(QPen(_c(lip, 200), max(1.0, r * 0.009)))
         p.drawPath(lips)
         p.setPen(QPen(_c(bg, 150), max(1.0, r * 0.006)))
         p.drawLine(pt(-mouth_w * 0.85, mouth_y + 0.002), pt(mouth_w * 0.85, mouth_y + 0.002))
