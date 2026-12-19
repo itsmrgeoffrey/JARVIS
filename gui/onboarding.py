@@ -520,8 +520,8 @@ class OnboardingDialog(QDialog):
 
     def _build_api_page(self) -> None:
         _, layout = self._page(
-            "Connect Google Gemini",
-            "JARVIS uses Gemini Live as its default Online assistant.",
+            "Connect your AI",
+            "Choose the AI that powers JARVIS: Groq (free, very fast) or Google Gemini.",
         )
         self._provider_combo = QComboBox()
         self._provider_combo.addItem("Google Gemini", "gemini")
